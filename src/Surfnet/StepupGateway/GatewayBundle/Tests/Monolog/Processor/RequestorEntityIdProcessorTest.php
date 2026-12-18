@@ -159,4 +159,73 @@ final class RequestorEntityIdProcessorTest extends TestCase
         $this->assertSame(self::ENTITY_ID, $first->extra['requestor_entity_id']);
         $this->assertSame(self::ENTITY_ID, $second->extra['requestor_entity_id']);
     }
+
+    public function test_does_nothing_when_encoded_saml_request_exceeds_size_limit(): void
+    {
+        $request = Request::create('/authentication/single-sign-on', 'GET', ['SAMLRequest' => str_repeat('A', 102401)]);
+
+        $processed = $this->createProcessorWithRequest($request)($this->createLogRecord());
+
+        $this->assertArrayNotHasKey('requestor_entity_id', $processed->extra);
+    }
+
+    public function test_does_nothing_when_decoded_saml_request_exceeds_size_limit(): void
+    {
+        $samlRequest = base64_encode(str_repeat('A', 70000));
+        $request = Request::create('/authentication/single-sign-on', 'GET', ['SAMLRequest' => $samlRequest]);
+
+        $processed = $this->createProcessorWithRequest($request)($this->createLogRecord());
+
+        $this->assertArrayNotHasKey('requestor_entity_id', $processed->extra);
+    }
+
+    public function test_does_nothing_when_inflated_message_exceeds_size_limit(): void
+    {
+        $bomb = gzdeflate(str_repeat('A', 5 * 1024 * 1024));
+        $samlRequest = base64_encode($bomb);
+        $request = Request::create('/authentication/single-sign-on', 'GET', ['SAMLRequest' => $samlRequest]);
+
+        $processed = $this->createProcessorWithRequest($request)($this->createLogRecord());
+
+        $this->assertArrayNotHasKey('requestor_entity_id', $processed->extra);
+    }
+
+    public function test_extracts_issuer_when_root_element_is_preceded_by_comment(): void
+    {
+        $xml = '<!-- leading comment -->' . $this->createAuthnRequestXml(self::ENTITY_ID);
+        $samlRequest = $this->createRedirectBindingSamlRequest($xml);
+        $request = Request::create('/authentication/single-sign-on', 'GET', ['SAMLRequest' => $samlRequest]);
+
+        $processed = $this->createProcessorWithRequest($request)($this->createLogRecord());
+
+        $this->assertSame(self::ENTITY_ID, $processed->extra['requestor_entity_id']);
+    }
+
+    public function test_ignores_issuer_in_foreign_namespace(): void
+    {
+        $xml = <<<XML
+        <samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
+                            xmlns:evil="urn:example:evil"
+                            ID="_123" Version="2.0" IssueInstant="2026-11-12T00:00:00Z">
+            <evil:Issuer>https://evil.example.org</evil:Issuer>
+        </samlp:AuthnRequest>
+        XML;
+        $samlRequest = $this->createRedirectBindingSamlRequest($xml);
+        $request = Request::create('/authentication/single-sign-on', 'GET', ['SAMLRequest' => $samlRequest]);
+
+        $processed = $this->createProcessorWithRequest($request)($this->createLogRecord());
+
+        $this->assertArrayNotHasKey('requestor_entity_id', $processed->extra);
+    }
+
+    public function test_strips_control_characters_from_issuer(): void
+    {
+        $xml = $this->createAuthnRequestXml("https://sp.example.org/meta\ndata");
+        $samlRequest = $this->createRedirectBindingSamlRequest($xml);
+        $request = Request::create('/authentication/single-sign-on', 'GET', ['SAMLRequest' => $samlRequest]);
+
+        $processed = $this->createProcessorWithRequest($request)($this->createLogRecord());
+
+        $this->assertSame(self::ENTITY_ID, $processed->extra['requestor_entity_id']);
+    }
 }
